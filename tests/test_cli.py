@@ -127,3 +127,27 @@ def test_cli_invalid_args_nonzero() -> None:
     )
     assert result.returncode != 0
     assert "error:" in result.stderr.lower() or "error:" in result.stderr
+
+
+def test_cli_dataset_help() -> None:
+    result = _run_cli("dataset", "--help")
+    assert result.returncode == 0
+    assert "--smoke" in result.stdout
+    assert "--seed" in result.stdout
+    assert "--output-dir" in result.stdout
+
+
+def test_cli_dataset_smoke(tmp_path: Path) -> None:
+    out = tmp_path / "cli_ds"
+    result = _run_cli(
+        "dataset",
+        "--smoke",
+        "--seed",
+        "0",
+        "--output-dir",
+        str(out),
+    )
+    assert result.returncode == 0, result.stderr
+    assert (out / "dataset.csv").is_file()
+    assert (out / "manifest.json").is_file()
+    assert "dataset_sha256" in result.stdout

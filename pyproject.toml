@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ml-optimal-search"
-version = "0.1.0"
+version = "0.2.0"
 description = "Adaptive heuristic search research: predicting when GBFS finds shortest paths on grids"
 readme = "README.md"
 license = "MIT"

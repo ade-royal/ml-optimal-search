@@ -4,24 +4,25 @@ Undergraduate AI research experiment: investigate whether inexpensive pre-search
 
 This repository does **not** claim that a probabilistic selector guarantees optimality. Results will be reported only after experiments are run.
 
-A grader or other reviewer should be able to clone this repository, create a clean virtual environment, install dependencies, run tests, and regenerate deterministic sample maps using only the commands below—no Cursor, private credentials, or access to the author’s machine.
+A grader should be able to clone this repository, create a clean virtual environment, install dependencies, run tests, generate maps/datasets, and inspect artifacts using only the commands below—no Cursor, private credentials, or access to the author’s machine.
 
 ## Current scope
 
-**Phase 1 (complete):** grid representation; BFS reference; A\*; GBFS; structured search results; unit tests and A\*↔BFS audits.
+**Phase 1:** grid representation; BFS; A\*; GBFS; structured results; audits.
 
-**Phase 2 (this release):** seeded map generators (random obstacles, perfect mazes, rooms/corridors); start/goal sampling separate from layout; ASCII CLI; JSON manifests.
+**Phase 2:** seeded map generators (random / maze / rooms); start/goal sampling; ASCII CLI.
 
-**Not yet implemented:** feature extraction, 3,000-instance dataset labeling, ML training, selector evaluation, or result plots.
+**Phase 3:** pre-search feature extraction; reproducible benchmark runs; labeled CSV dataset; experiment manifests.
+
+**Not yet implemented:** ML training, train/test splits by map ID, selector evaluation, or result plots (Phases 4–6).
 
 ## Requirements
 
 - Python **3.10+**
 - Development dependency: `pytest` (via `.[dev]`)
+- No other runtime dependencies
 
 ## Fresh clone setup
-
-From the repository root:
 
 ```bash
 python -m venv .venv
@@ -42,106 +43,99 @@ python -m pip install -e ".[dev]"
 python -m pytest -q
 ```
 
-Expected: all Phase 1 and Phase 2 tests pass.
+Expected: all Phase 1–3 tests pass. Automated tests use a **tiny** dataset only (not the full 3,000 instances).
 
-## Map generation CLI
-
-Entry point (either works after editable install):
+## Map generation CLI (Phase 2)
 
 ```bash
 python -m ml_optimal_search --help
 python -m ml_optimal_search generate --help
-# or: ml-optimal-search generate --help
 ```
 
-### Sample commands (small maps)
+Examples:
 
 ```bash
-# Random obstacles (planned densities include 0.10, 0.20, 0.30)
 python -m ml_optimal_search generate --type random --width 16 --height 16 --seed 42 --density 0.20 --sample-pair --require-solvable
-
-# Perfect maze (even sizes are reduced to the largest odd ≤ request; 16→15)
 python -m ml_optimal_search generate --type maze --width 15 --height 15 --seed 7 --sample-pair --require-solvable
-
-# Rooms and corridors
 python -m ml_optimal_search generate --type rooms --width 24 --height 24 --seed 3 --num-rooms 5 --sample-pair --require-solvable
 ```
 
-Planned research sizes **32×32** and **64×64** are supported the same way (mazes use 31×31 / 63×63 after odd-parity adjustment).
+ASCII legend: `.` open, `#` blocked, `S` start, `G` goal.
 
-### Write a manifest (kept out of git by default)
+## Dataset generation CLI (Phase 3)
 
 ```bash
-mkdir artifacts
-python -m ml_optimal_search generate --type maze --width 15 --height 15 --seed 7 --sample-pair --require-solvable --write-manifest artifacts/maze_s7.manifest.json
+python -m ml_optimal_search dataset --help
 ```
 
-Re-running the same command yields **byte-identical** stdout and manifest content (no timestamps). Output directories such as `artifacts/` are gitignored.
+### Smoke dataset (quick check)
 
-### ASCII legend
-
-```
-Legend: '.' open  '#' blocked  'S' start  'G' goal  '*' start=goal
+```bash
+python -m ml_optimal_search dataset --smoke --seed 0 --output-dir artifacts/dataset-smoke
 ```
 
-## Seeds and `map_id`
+### Full 3,000-instance dataset
 
-| Concept | Role |
+Default: 1,000 solvable instances × {random, maze, rooms}; sizes 32 and 64; random densities 0.10/0.20/0.30; multiple maps per category; up to 20 pairs per map.
+
+```bash
+python -m ml_optimal_search dataset --seed 0 --output-dir artifacts/dataset
+```
+
+Configurable options include `--instances-per-env`, `--sizes`, `--environments`, `--densities`, `--pairs-per-map`, `--bfs-verify-count`, and `--experiment-id`.
+
+Outputs (gitignored under `artifacts/`):
+
+| File | Contents |
 | --- | --- |
-| Layout `--seed` | Seeds a **local** `random.Random` for map carving/placement only |
-| `--pair-seed` | Independent seed for start/goal sampling; if omitted, derived via SHA-256 from the layout seed (`derive_seed("pair", seed)`) |
-| `map_id` | Stable ID: `{type}-w{W}h{H}-s{seed}-{sha256_12}` over canonical generator parameters (not Python’s salted `hash()`) |
+| `dataset.csv` | One row per accepted solvable instance |
+| `manifest.json` | Config, seeds, stats, feature definitions, SHA-256 of CSV |
 
-Layout generation never silently regenerates maps until a path exists. Solvable start/goal pairs are optional (`--require-solvable`) with bounded attempts and recorded rejections.
+### Inspect and verify checksum
 
-Actual obstacle density is always recorded. Maze and room maps are **not** forced to match random-grid density targets.
+```bash
+# Preview
+python -c "import csv; print(next(csv.reader(open('artifacts/dataset/dataset.csv', encoding='utf-8'))))"
 
-## Generator summary
+# Verify SHA-256 matches the manifest
+python -c "import json,hashlib; from pathlib import Path; m=json.loads(Path('artifacts/dataset/manifest.json').read_text()); h=hashlib.sha256(Path('artifacts/dataset/dataset.csv').read_bytes()).hexdigest(); print(h==m['dataset_sha256'], h)"
+```
 
-| Type | Behavior |
-| --- | --- |
-| `random` | Each cell blocked i.i.d. with probability `density` |
-| `maze` | Perfect maze (DFS recursive backtracking); open cells form a tree; even dimensions → largest odd ≤ request |
-| `rooms` | Non-overlapping rectangular rooms linked by L-shaped corridors along a spanning path of room centers (one connected open component) |
+### Reproducibility notes
 
-## Search conventions (Phase 1; unchanged)
+- **Deterministic:** map layouts, `map_id` / `instance_id`, features, search costs/expansions, `greedy_optimal`, and other non-runtime fields (same package version + config + `--seed`).
+- **Non-deterministic across machines/runs:** `astar_runtime`, `greedy_runtime`. Therefore the **whole CSV SHA-256 may differ** between runs even when labels match. The manifest lists `deterministic_columns` vs `runtime_columns`.
+- Seeds use SHA-256 derivation (`derive_seed`), not Python’s salted `hash()`.
+
+## Dataset columns
+
+Identity / geometry: `instance_id`, `map_id`, `environment_type`, `map_seed`, `pair_seed`, `requested_width`, `requested_height`, `start_row`, `start_col`, `goal_row`, `goal_col`.
+
+Features (pre-search only): `grid_width`, `grid_height`, `obstacle_density`, `manhattan_distance`, `start_local_density`, `goal_local_density`, `obstacle_clustering`.
+
+Search outcomes: `astar_found`, `astar_cost`, `astar_expansions`, `astar_runtime`, `greedy_found`, `greedy_cost`, `greedy_expansions`, `greedy_runtime`.
+
+Labels / extras: `greedy_optimal` (1 iff `greedy_cost == astar_cost`), `greedy_expansion_savings` (`astar_expansions - greedy_expansions`, may be negative), `bfs_verified`, `bfs_cost`.
+
+Feature definitions (denominators / edge handling) are documented in `ml_optimal_search/features.py` and copied into the manifest.
+
+## Search conventions (unchanged)
 
 | Topic | Choice |
 | --- | --- |
-| Coordinates | `(row, col)`; rows increase downward |
-| Neighbors | North, East, South, West |
-| Step cost | 1 per orthogonal move; blocked cells impassable |
-| Heuristic | Manhattan distance |
-| A\* ties | `(f, h, row, col)` — smaller first |
-| GBFS ties | `(h, row, col)` — smaller first |
-| Expansions | Non-stale dequeue **and** neighbor examination; **goal not counted** |
-| No path | `found=False`, `path=None`, `cost=None` |
+| Coordinates | `(row, col)` |
+| Neighbors | N, E, S, W |
+| Heuristic | Manhattan |
+| Expansions | Non-stale dequeue and neighbor exam; **goal not counted** |
+| Optimal cost label reference | A\* (BFS used on a configurable verification subset) |
 
-## Small Python example
+## Known limitations
 
-```python
-from ml_optimal_search import (
-    generate_maze,
-    sample_start_goal,
-    bfs,
-    astar,
-    gbfs,
-)
-
-m = generate_maze(15, 15, seed=7)
-pair = sample_start_goal(m.grid, pair_seed=7, require_solvable=True)
-print(m.map_id, pair.start, pair.goal)
-print(bfs(m.grid, pair.start, pair.goal).cost)
-print(astar(m.grid, pair.start, pair.goal).cost)
-print(gbfs(m.grid, pair.start, pair.goal).cost)  # may exceed optimal
-```
-
-## Known limitations (Phase 2)
-
-- Random maps may be disconnected; use `--require-solvable` when sampling pairs, or filter later during dataset construction (Phase 3).
-- Maze even-size requests shrink by one; recorded as `requested_*` vs actual `width`/`height`.
-- Room placement may return fewer than `num_rooms` if the grid is crowded; connectivity still holds among placed rooms.
-- No GUI or image exports—ASCII preview only.
+- Random maps may be disconnected; the dataset pipeline only accepts BFS-solvable pairs.
+- Maze even-size requests shrink to the largest odd ≤ request (32→31, 64→63); both requested and actual sizes are stored.
+- Room placement may yield fewer than the requested room count on crowded grids.
+- Full dataset generation can take several minutes on 64×64 maps.
+- No ML models yet.
 
 ## License
 

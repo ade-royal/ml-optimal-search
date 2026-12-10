@@ -227,3 +227,5 @@ __marimo__/
 artifacts/
 generated/
 *.manifest.json
+
+.venv-phase3-check/

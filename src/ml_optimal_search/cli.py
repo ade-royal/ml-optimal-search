@@ -1,4 +1,4 @@
-"""Command-line interface for map generation and inspection."""
+"""Command-line interface for map and dataset generation."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Any, Sequence
 
+from ml_optimal_search.dataset.config import DatasetConfig, smoke_config
+from ml_optimal_search.dataset.pipeline import DatasetGenerationError, run_dataset_generation
 from ml_optimal_search.maps.maze import generate_maze
 from ml_optimal_search.maps.random_obstacles import DEFAULT_DENSITIES, generate_random_obstacles
 from ml_optimal_search.maps.render import LEGEND, render_grid
@@ -23,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m ml_optimal_search",
         description=(
             "Adaptive heuristic search research utilities. "
-            "Phase 2: reproducible grid map generation and start/goal sampling."
+            "Phases 1-3: search primitives, map generation, labeled dataset creation."
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -83,6 +85,79 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-ascii",
         action="store_true",
         help="Suppress ASCII grid preview (manifest/metadata still printed)",
+    )
+
+    ds = sub.add_parser(
+        "dataset",
+        help="Generate a labeled pathfinding dataset (features + A*/GBFS labels)",
+    )
+    ds.add_argument(
+        "--seed",
+        type=int,
+        default=0,
+        help="Master seed for deterministic map/pair seed derivation (default: 0)",
+    )
+    ds.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("artifacts/dataset"),
+        help="Directory for dataset.csv and manifest.json (default: artifacts/dataset)",
+    )
+    ds.add_argument(
+        "--experiment-id",
+        type=str,
+        default=None,
+        help="Experiment identifier stored in the manifest",
+    )
+    ds.add_argument(
+        "--smoke",
+        action="store_true",
+        help="Generate a tiny dataset suitable for quick checks (not the full 3000)",
+    )
+    ds.add_argument(
+        "--instances-per-env",
+        type=int,
+        default=None,
+        help="Accepted solvable instances per environment (default: 1000 full / 2 smoke)",
+    )
+    ds.add_argument(
+        "--sizes",
+        type=int,
+        nargs="+",
+        default=None,
+        help="Requested square sizes (default: 32 64 full / 8 10 smoke)",
+    )
+    ds.add_argument(
+        "--environments",
+        nargs="+",
+        choices=MAP_TYPES,
+        default=None,
+        help="Environment types to include (default: random maze rooms)",
+    )
+    ds.add_argument(
+        "--densities",
+        type=float,
+        nargs="+",
+        default=None,
+        help="Random-obstacle densities (default: 0.1 0.2 0.3)",
+    )
+    ds.add_argument(
+        "--pairs-per-map",
+        type=int,
+        default=None,
+        help="Max accepted start/goal pairs drawn from each map",
+    )
+    ds.add_argument(
+        "--max-pair-attempts",
+        type=int,
+        default=None,
+        help="Bounded solvable-pair sampling attempts per pair seed",
+    )
+    ds.add_argument(
+        "--bfs-verify-count",
+        type=int,
+        default=None,
+        help="Number of accepted instances to cross-check A* cost with BFS",
     )
     return parser
 
@@ -167,6 +242,73 @@ def run_generate(args: argparse.Namespace, *, file=sys.stdout) -> int:
     return 0
 
 
+def _dataset_config_from_args(args: argparse.Namespace) -> DatasetConfig:
+    from dataclasses import replace
+
+    if args.smoke:
+        cfg = smoke_config(
+            args.output_dir,
+            master_seed=args.seed,
+            experiment_id=args.experiment_id or "phase3-smoke",
+        )
+    else:
+        cfg = DatasetConfig(
+            master_seed=args.seed,
+            output_dir=args.output_dir,
+            experiment_id=args.experiment_id or "phase3-full-3000",
+        )
+
+    updates: dict[str, Any] = {}
+    if args.instances_per_env is not None:
+        updates["instances_per_environment"] = args.instances_per_env
+    if args.sizes is not None:
+        updates["sizes"] = tuple(args.sizes)
+    if args.environments is not None:
+        updates["environments"] = tuple(args.environments)
+    if args.densities is not None:
+        updates["random_densities"] = tuple(args.densities)
+    if args.pairs_per_map is not None:
+        updates["pairs_per_map"] = args.pairs_per_map
+    if args.max_pair_attempts is not None:
+        updates["max_pair_attempts"] = args.max_pair_attempts
+    if args.bfs_verify_count is not None:
+        updates["bfs_verify_count"] = args.bfs_verify_count
+    if not updates:
+        return cfg
+
+    cfg = replace(cfg, **updates)
+    data = cfg.to_dict()
+    data["output_dir"] = Path(cfg.output_dir)
+    data["environments"] = tuple(data["environments"])
+    data["sizes"] = tuple(data["sizes"])
+    data["random_densities"] = tuple(data["random_densities"])
+    return DatasetConfig(**data)
+
+
+def run_dataset(args: argparse.Namespace, *, file=sys.stdout) -> int:
+    try:
+        config = _dataset_config_from_args(args)
+        manifest = run_dataset_generation(config)
+    except (ValueError, DatasetGenerationError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    csv_path = Path(config.output_dir) / config.dataset_filename
+    manifest_path = Path(config.output_dir) / config.manifest_filename
+    print(json.dumps({
+        "experiment_id": manifest["experiment_id"],
+        "accepted_instances": manifest["stats"]["accepted"],
+        "by_environment": manifest["stats"]["by_environment"],
+        "distinct_maps": manifest["stats"]["distinct_map_ids"],
+        "pair_rejections": manifest["stats"]["pair_rejections"],
+        "map_rejections": manifest["stats"]["map_rejections"],
+        "dataset_csv": csv_path.as_posix(),
+        "manifest_json": manifest_path.as_posix(),
+        "dataset_sha256": manifest["dataset_sha256"],
+    }, indent=2, sort_keys=True), file=file)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
@@ -176,6 +318,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+    if args.command == "dataset":
+        return run_dataset(args)
     parser.error(f"unknown command: {args.command}")
     return 2
 
