@@ -1,0 +1,129 @@
+"""Subprocess smoke tests for the documented CLI."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(REPO_ROOT / "src")
+    return subprocess.run(
+        [sys.executable, "-m", "ml_optimal_search", *args],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+
+
+def test_cli_help() -> None:
+    result = _run_cli("--help")
+    assert result.returncode == 0
+    assert "generate" in result.stdout
+    assert "map" in result.stdout.lower() or "Phase 2" in result.stdout
+
+
+def test_cli_generate_help_lists_types() -> None:
+    result = _run_cli("generate", "--help")
+    assert result.returncode == 0
+    for map_type in ("random", "maze", "rooms"):
+        assert map_type in result.stdout
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("generate", "--type", "random", "--width", "12", "--height", "10", "--seed", "42", "--density", "0.2"),
+        ("generate", "--type", "maze", "--width", "11", "--height", "11", "--seed", "7"),
+        (
+            "generate",
+            "--type",
+            "rooms",
+            "--width",
+            "16",
+            "--height",
+            "16",
+            "--seed",
+            "3",
+            "--num-rooms",
+            "4",
+        ),
+    ],
+)
+def test_cli_generate_each_type_smoke(args: tuple[str, ...]) -> None:
+    result = _run_cli(*args)
+    assert result.returncode == 0, result.stderr
+    assert "map_id" in result.stdout
+    assert "Legend:" in result.stdout
+    # ASCII body should contain open or blocked markers.
+    assert "#" in result.stdout or "." in result.stdout
+
+
+def test_cli_reproducibility_identical_runs() -> None:
+    args = (
+        "generate",
+        "--type",
+        "maze",
+        "--width",
+        "13",
+        "--height",
+        "13",
+        "--seed",
+        "99",
+        "--sample-pair",
+        "--require-solvable",
+    )
+    a = _run_cli(*args)
+    b = _run_cli(*args)
+    assert a.returncode == 0, a.stderr
+    assert b.returncode == 0, b.stderr
+    assert a.stdout == b.stdout
+
+
+def test_cli_write_manifest(tmp_path: Path) -> None:
+    manifest = tmp_path / "example.manifest.json"
+    result = _run_cli(
+        "generate",
+        "--type",
+        "random",
+        "--width",
+        "8",
+        "--height",
+        "8",
+        "--seed",
+        "1",
+        "--density",
+        "0.1",
+        "--sample-pair",
+        "--write-manifest",
+        str(manifest),
+    )
+    assert result.returncode == 0, result.stderr
+    assert manifest.is_file()
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    assert data["map_type"] == "random"
+    assert data["seed"] == 1
+    assert "map_id" in data
+    assert "pair" in data
+    assert data["pair"]["start"] != data["pair"]["goal"]
+    # No timestamps in deterministic artifacts.
+    assert "timestamp" not in data
+    assert "created_at" not in data
+
+
+def test_cli_invalid_args_nonzero() -> None:
+    result = _run_cli(
+        "generate", "--type", "maze", "--width", "2", "--height", "5", "--seed", "1"
+    )
+    assert result.returncode != 0
+    assert "error:" in result.stderr.lower() or "error:" in result.stderr

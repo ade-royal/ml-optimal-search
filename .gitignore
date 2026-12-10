@@ -153,6 +153,7 @@ activemq-data/
 .env
 .envrc
 .venv
+.venv-phase2-check/
 env/
 venv/
 ENV/
@@ -221,3 +222,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local generated map artifacts (CLI manifests / previews)
+artifacts/
+generated/
+*.manifest.json
