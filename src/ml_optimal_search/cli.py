@@ -16,6 +16,8 @@ from ml_optimal_search.maps.render import LEGEND, render_grid
 from ml_optimal_search.maps.rooms import generate_rooms
 from ml_optimal_search.maps.sampling import PairSamplingError, sample_start_goal
 from ml_optimal_search.maps.types import GeneratedMap, derive_seed
+from ml_optimal_search.analysis.run import AnalysisConfig, run_analysis
+from ml_optimal_search.eval.evaluate import EvalConfig, EvaluationError, run_evaluation
 from ml_optimal_search.ml.serialize import load_model_metadata
 from ml_optimal_search.ml.train import TrainConfig, run_training
 
@@ -27,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m ml_optimal_search",
         description=(
             "Adaptive heuristic search research utilities. "
-            "Phases 1-4: search, maps, labeled datasets, and model training."
+            "Phases 1-6: search, maps, datasets, training, adaptive evaluation, and analysis."
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -207,6 +209,96 @@ def build_parser() -> argparse.ArgumentParser:
         "model_dir",
         type=Path,
         help="Directory containing model_metadata.json and model.joblib",
+    )
+
+    ev = sub.add_parser(
+        "evaluate",
+        help="Evaluate frozen adaptive selectors (default: held-out test partition)",
+    )
+    ev.add_argument(
+        "--dataset",
+        type=Path,
+        default=Path("artifacts/dataset/dataset.csv"),
+        help="Phase 3 dataset.csv",
+    )
+    ev.add_argument(
+        "--dataset-manifest",
+        type=Path,
+        default=None,
+        help="Optional dataset manifest.json",
+    )
+    ev.add_argument(
+        "--models-dir",
+        type=Path,
+        default=Path("artifacts/models"),
+        help="Directory with split_manifest.json and model subfolders",
+    )
+    ev.add_argument(
+        "--split-manifest",
+        type=Path,
+        default=None,
+        help="Split manifest (default: <models-dir>/split_manifest.json)",
+    )
+    ev.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("artifacts/eval"),
+        help="Directory for evaluation artifacts",
+    )
+    ev.add_argument(
+        "--partition",
+        choices=("test", "validation"),
+        default="test",
+        help="Which split to evaluate (use validation for smoke tests)",
+    )
+    ev.add_argument("--bootstrap-samples", type=int, default=1000)
+    ev.add_argument("--bootstrap-seed", type=int, default=0)
+    ev.add_argument(
+        "--timing-repeats",
+        type=int,
+        default=1,
+        help="Timed repetitions per instance (mean reported)",
+    )
+    ev.add_argument(
+        "--force",
+        action="store_true",
+        help="Allow writing into a non-empty output directory",
+    )
+    ev.add_argument("--experiment-id", type=str, default="phase5-eval")
+
+    an = sub.add_parser(
+        "analyze",
+        help="Phase 6: verify held-out metrics, tables, figures, exploratory rule baseline",
+    )
+    an.add_argument(
+        "--eval-dir",
+        type=Path,
+        default=Path("artifacts/eval"),
+        help="Directory with Phase 5 evaluation artifacts (read-only)",
+    )
+    an.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("artifacts/analysis"),
+        help="Directory for Phase 6 tables/figures/findings (default: artifacts/analysis)",
+    )
+    an.add_argument(
+        "--models-dir",
+        type=Path,
+        default=Path("artifacts/models"),
+        help="Saved models for feature-importance figures",
+    )
+    an.add_argument(
+        "--dataset-manifest",
+        type=Path,
+        default=Path("artifacts/dataset/manifest.json"),
+        help="Optional dataset manifest for Table 1 notes",
+    )
+    an.add_argument(
+        "--training-report",
+        type=Path,
+        default=Path("artifacts/models/training_report.json"),
+        help="Optional training report for Table 2 validation metrics",
     )
     return parser
 
@@ -398,6 +490,62 @@ def run_inspect_model(args: argparse.Namespace, *, file=sys.stdout) -> int:
     return 0
 
 
+def run_evaluate(args: argparse.Namespace, *, file=sys.stdout) -> int:
+    try:
+        result = run_evaluation(
+            EvalConfig(
+                dataset_csv=args.dataset,
+                models_dir=args.models_dir,
+                output_dir=args.output_dir,
+                split_manifest=args.split_manifest,
+                dataset_manifest=args.dataset_manifest,
+                partition=args.partition,
+                bootstrap_samples=args.bootstrap_samples,
+                bootstrap_seed=args.bootstrap_seed,
+                timing_repeats=args.timing_repeats,
+                force=args.force,
+                experiment_id=args.experiment_id,
+            )
+        )
+    except (EvaluationError, ValueError, FileNotFoundError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    summary = {
+        "experiment_id": result["manifest"]["experiment_id"],
+        "partition": result["manifest"]["partition"],
+        "n_instances": result["n_instances"],
+        "environment_counts": result["manifest"]["environment_counts"],
+        "primary": result["manifest"]["primary"],
+        "secondary": result["manifest"]["secondary"],
+        "output_dir": Path(args.output_dir).as_posix(),
+        "oracle_comparison": result["oracle_comparison"],
+        "uncertainty": result["uncertainty"],
+    }
+    print(json.dumps(summary, indent=2, sort_keys=True), file=file)
+    return 0
+
+
+def run_analyze(args: argparse.Namespace, *, file=sys.stdout) -> int:
+    try:
+        result = run_analysis(
+            AnalysisConfig(
+                eval_dir=args.eval_dir,
+                output_dir=args.output_dir,
+                models_dir=args.models_dir,
+                dataset_manifest=args.dataset_manifest,
+                training_report=args.training_report,
+            )
+        )
+    except (FileNotFoundError, KeyError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    print(json.dumps(result, indent=2, sort_keys=True), file=file)
+    return 0
+
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
@@ -413,6 +561,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_train(args)
     if args.command == "inspect-model":
         return run_inspect_model(args)
+    if args.command == "evaluate":
+        return run_evaluate(args)
+    if args.command == "analyze":
+        return run_analyze(args)
     parser.error(f"unknown command: {args.command}")
     return 2
 

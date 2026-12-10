@@ -196,3 +196,61 @@ def test_cli_train_and_inspect_smoke(tmp_path: Path) -> None:
     assert inspect.returncode == 0, inspect.stderr
     assert "feature_names" in inspect.stdout
     assert "hyperparameters" in inspect.stdout
+
+
+def test_cli_evaluate_help() -> None:
+    result = _run_cli("evaluate", "--help")
+    assert result.returncode == 0
+    assert "--partition" in result.stdout
+    assert "--models-dir" in result.stdout
+
+
+def test_cli_evaluate_validation_smoke(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    models_dir = tmp_path / "models"
+    eval_dir = tmp_path / "eval"
+    gen = _run_cli(
+        "dataset",
+        "--smoke",
+        "--seed",
+        "1",
+        "--output-dir",
+        str(data_dir),
+        "--instances-per-env",
+        "6",
+        "--sizes",
+        "8",
+        "--pairs-per-map",
+        "2",
+    )
+    assert gen.returncode == 0, gen.stderr
+    train = _run_cli(
+        "train",
+        "--dataset",
+        str(data_dir / "dataset.csv"),
+        "--output-dir",
+        str(models_dir),
+        "--split-seed",
+        "0",
+        "--train-seed",
+        "0",
+    )
+    assert train.returncode == 0, train.stderr
+    ev = _run_cli(
+        "evaluate",
+        "--dataset",
+        str(data_dir / "dataset.csv"),
+        "--models-dir",
+        str(models_dir),
+        "--output-dir",
+        str(eval_dir),
+        "--partition",
+        "validation",
+        "--bootstrap-samples",
+        "20",
+        "--experiment-id",
+        "cli-eval-smoke",
+    )
+    assert ev.returncode == 0, ev.stderr
+    assert (eval_dir / "summary_metrics.json").is_file()
+    assert "oracle_comparison" in ev.stdout

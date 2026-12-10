@@ -1,27 +1,54 @@
 # ml-optimal-search
 
-Undergraduate AI research experiment: investigate whether inexpensive pre-search map features can predict when **Greedy Best-First Search (GBFS)** finds a shortest path on four-neighbor, unit-cost grids, so a learned selector can choose between GBFS and **A\*** to reduce expansions while keeping a high empirical optimality rate.
+Undergraduate AI research experiment: can inexpensive pre-search map features predict when **Greedy Best-First Search (GBFS)** finds a shortest path on four-neighbor, unit-cost grids, so a learned selector can choose between GBFS and **A\*** to reduce node expansions while keeping a high *empirical* optimality rate?
 
-This repository does **not** claim that a probabilistic selector guarantees optimality. Results will be reported only after experiments are run.
+A probabilistic selector does **not** guarantee optimality. Reported numbers come from frozen Phase 5 held-out evaluation artifacts; Phase 6 verifies and analyzes them without retuning.
 
-A grader should be able to clone this repository, create a clean virtual environment, install dependencies, run tests, generate maps/datasets, and inspect artifacts using only the commands below—no Cursor, private credentials, or access to the author’s machine.
+A grader should be able to clone this repository, create a clean virtual environment, install dependencies, run tests, regenerate the reference experiment, and reproduce analytical outputs using only the commands below—no Cursor, private credentials, or machine-specific paths.
+
+## Research question
+
+Can a lightweight supervised classifier predict GBFS optimality from pre-search features well enough that adaptive GBFS/A\* selection reduces expansions versus always A\* while retaining high empirical path optimality on held-out maps?
+
+## Algorithms
+
+| Algorithm | Role |
+| --- | --- |
+| BFS | Independent optimal-cost reference in tests / verification subset |
+| A\* | Optimal baseline (Manhattan heuristic) |
+| GBFS | Greedy baseline (same heuristic); may be suboptimal |
+| Adaptive selector | Features → \(P(\text{GBFS optimal})\) → GBFS if ≥ threshold else A\* |
+| Hindsight oracle | Chooses GBFS only if optimal and fewer expansions (**not deployable**) |
+
+Conventions: coordinates `(row, col)`; neighbors N,E,S,W; unit costs; expansions count non-stale frontier processing with neighbor examination; **goal not counted**.
+
+## Dataset environments
+
+- **Random obstacles:** Bernoulli blocked cells at densities 0.10 / 0.20 / 0.30
+- **Perfect mazes:** DFS mazes (unique simple paths → GBFS always optimal when solvable)
+- **Rooms / corridors:** rectangular rooms linked by corridors
+
+Target: 3,000 solvable start–goal instances (1,000 per environment), sizes 32×32 and 64×64, grouped later by `map_id`.
+
+## ML methodology
+
+- **Features (7):** width, height, obstacle density, Manhattan start–goal distance, 5×5 local densities at start/goal, adjacent-blocked-pair clustering
+- **Label:** `greedy_optimal` iff GBFS path cost equals A\* cost
+- **Models:** Decision Tree, Random Forest (scikit-learn)
+- **Split:** 70/15/15 by **map identity** (not by start–goal pair)
+- **Thresholds (validation only):** 0.50, 0.70, 0.90, 0.95
+- **Frozen test configuration:** primary **RF @ 0.70**; secondary **DT @ 0.70**
+
+Do not retune using the held-out test set.
 
 ## Current scope
 
-**Phase 1:** grid representation; BFS; A\*; GBFS; structured results; audits.
-
-**Phase 2:** seeded map generators (random / maze / rooms); start/goal sampling; ASCII CLI.
-
-**Phase 3:** pre-search feature extraction; reproducible benchmark runs; labeled CSV dataset; experiment manifests.
-
-**Phase 4:** grouped `map_id` splits; Decision Tree / Random Forest; validation thresholds; model serialization.
-
-**Not yet implemented:** deployable adaptive selector evaluation, generalization experiments, or paper figures (Phases 5–6).
+Phases **1–6** are implemented: search foundations, map generators, labeled dataset, grouped training, held-out adaptive evaluation, and final analysis (tables, figures, findings, reproducibility docs).
 
 ## Requirements
 
 - Python **3.10+**
-- Runtime: `scikit-learn`, `joblib` (declared in `pyproject.toml`)
+- Runtime: `scikit-learn`, `joblib`, `matplotlib` (`pyproject.toml`)
 - Development: `pytest` via `.[dev]`
 
 ## Fresh clone setup
@@ -39,136 +66,110 @@ python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 ```
 
-## Run tests
+## Testing
 
 ```bash
 python -m pytest -q
 ```
 
-Expected: all Phase 1–4 tests pass. Automated tests use tiny fixtures only (not full training on 3,000 instances).
+Automated tests use tiny fixtures. They do **not** regenerate the 3,000-instance dataset or retrain models.
 
-## Map generation CLI (Phase 2)
+## Reproduction commands (reference experiment)
+
+Use seed **0** throughout for the documented reference run. See [docs/REPRODUCIBILITY.md](docs/REPRODUCIBILITY.md) for exact/inexact outputs and timing caveats.
+
+```bash
+# 1. Tests
+python -m pytest -q
+
+# 2. Dataset (Phase 3; can take several minutes)
+python -m ml_optimal_search dataset --seed 0 --output-dir artifacts/dataset
+
+# 3. Train (Phase 4; validation-only selection)
+python -m ml_optimal_search train --dataset artifacts/dataset/dataset.csv --output-dir artifacts/models --split-seed 0 --train-seed 0
+
+# 4. Held-out evaluation (Phase 5; frozen RF/DT @ 0.70)
+python -m ml_optimal_search evaluate --dataset artifacts/dataset/dataset.csv --models-dir artifacts/models --partition test --output-dir artifacts/eval --force
+
+# 5. Analysis (Phase 6; does not retrain or retune)
+python -m ml_optimal_search analyze --eval-dir artifacts/eval --output-dir artifacts/analysis --models-dir artifacts/models
+```
+
+Smoke shortcuts (not the paper reference):
+
+```bash
+python -m ml_optimal_search dataset --smoke --seed 0 --output-dir artifacts/dataset-smoke
+python -m ml_optimal_search train --dataset artifacts/dataset-smoke/dataset.csv --output-dir artifacts/models-smoke --split-seed 0 --train-seed 0
+python -m ml_optimal_search evaluate --dataset artifacts/dataset-smoke/dataset.csv --models-dir artifacts/models-smoke --partition validation --output-dir artifacts/eval-smoke --force
+python -m ml_optimal_search analyze --eval-dir artifacts/eval-smoke --output-dir artifacts/analysis-smoke --models-dir artifacts/models-smoke
+```
+
+## Expected Phase 6 outputs
+
+Under `artifacts/analysis/` (gitignored):
+
+| Artifact | Contents |
+| --- | --- |
+| `verification.json` | Recomputed vs published Phase 5 summary checks |
+| `environment_contribution.json` | Per-env savings share |
+| `rule_baseline.json` | Post-hoc maze→GBFS else A\* baseline |
+| `tables/*.csv` + `*.md` | Paper-ready Tables 1–6 |
+| `figures/*.png` + `*.pdf` | Publication figures |
+| `FINDINGS.md` | Concise research interpretation |
+| `analysis_manifest.json` | Pointers; Phase 5 eval dir left intact |
+
+## Main findings (held-out test; verify from artifacts)
+
+On the frozen Phase 5 test set (**413** instances, **22** maps), recomputed from `artifacts/eval`:
+
+| Approach | Optimality | Mean expansions | Mean end-to-end runtime (s) |
+| --- | --- | --- | --- |
+| Always A\* | 100% | ~299.5 | ~0.00089 |
+| Always GBFS | ~73.1% | ~234.6 | ~0.00068 |
+| RF @ 0.70 | ~96.6% | ~246.6 | ~0.00594 |
+| DT @ 0.70 | ~97.6% | ~246.6 | ~0.00222 |
+| Oracle (non-deployable) | 100% | ~241.2 | — |
+
+Key observations: most RF expansion savings come from **perfect mazes** (structural unique paths); random maps show little savings; rooms show smaller savings; selectors are **slower wall-clock** than always A\* because of features + inference. A post-hoc domain-aware rule (maze→GBFS else A\*) is exploratory and **not** equal-information with the ML features.
+
+## Limitations
+
+- Selectors do not guarantee optimality.
+- Maze GBFS optimality is structural, not proof of learned topology awareness.
+- Held-out maps are unseen identities from familiar generator families—not strong cross-distribution generalization.
+- End-to-end runtime can be worse than always A\* even when expansions fall.
+- Runtime fields are machine-dependent; deterministic columns should match across machines for the same package version and seeds.
+- Oracle and post-hoc domain-aware rule are not deployable / not prespecified primary baselines.
+- Load `model.joblib` only from trusted sources.
+
+## Repository structure
+
+```
+src/ml_optimal_search/
+  grid.py, search/     # Phase 1
+  maps/                # Phase 2
+  features.py          # Phase 3 features
+  dataset/             # Phase 3 pipeline
+  ml/                  # Phase 4 models / split / train
+  eval/                # Phase 5 adaptive evaluation
+  analysis/            # Phase 6 verification / tables / figures
+  cli.py
+tests/
+docs/REPRODUCIBILITY.md
+artifacts/             # local outputs (gitignored)
+AGENTS.md
+```
+
+## CLI overview
 
 ```bash
 python -m ml_optimal_search --help
 python -m ml_optimal_search generate --help
-```
-
-Examples:
-
-```bash
-python -m ml_optimal_search generate --type random --width 16 --height 16 --seed 42 --density 0.20 --sample-pair --require-solvable
-python -m ml_optimal_search generate --type maze --width 15 --height 15 --seed 7 --sample-pair --require-solvable
-python -m ml_optimal_search generate --type rooms --width 24 --height 24 --seed 3 --num-rooms 5 --sample-pair --require-solvable
-```
-
-ASCII legend: `.` open, `#` blocked, `S` start, `G` goal.
-
-## Dataset generation CLI (Phase 3)
-
-```bash
 python -m ml_optimal_search dataset --help
-```
-
-### Smoke dataset (quick check)
-
-```bash
-python -m ml_optimal_search dataset --smoke --seed 0 --output-dir artifacts/dataset-smoke
-```
-
-### Full 3,000-instance dataset
-
-Default: 1,000 solvable instances × {random, maze, rooms}; sizes 32 and 64; random densities 0.10/0.20/0.30; multiple maps per category; up to 20 pairs per map.
-
-```bash
-python -m ml_optimal_search dataset --seed 0 --output-dir artifacts/dataset
-```
-
-Configurable options include `--instances-per-env`, `--sizes`, `--environments`, `--densities`, `--pairs-per-map`, `--bfs-verify-count`, and `--experiment-id`.
-
-Outputs (gitignored under `artifacts/`):
-
-| File | Contents |
-| --- | --- |
-| `dataset.csv` | One row per accepted solvable instance |
-| `manifest.json` | Config, seeds, stats, feature definitions, SHA-256 of CSV |
-
-### Inspect and verify checksum
-
-```bash
-# Preview
-python -c "import csv; print(next(csv.reader(open('artifacts/dataset/dataset.csv', encoding='utf-8'))))"
-
-# Verify SHA-256 matches the manifest
-python -c "import json,hashlib; from pathlib import Path; m=json.loads(Path('artifacts/dataset/manifest.json').read_text()); h=hashlib.sha256(Path('artifacts/dataset/dataset.csv').read_bytes()).hexdigest(); print(h==m['dataset_sha256'], h)"
-```
-
-### Reproducibility notes
-
-- **Deterministic:** map layouts, `map_id` / `instance_id`, features, search costs/expansions, `greedy_optimal`, and other non-runtime fields (same package version + config + `--seed`).
-- **Non-deterministic across machines/runs:** `astar_runtime`, `greedy_runtime`. Therefore the **whole CSV SHA-256 may differ** between runs even when labels match. The manifest lists `deterministic_columns` vs `runtime_columns`.
-- Seeds use SHA-256 derivation (`derive_seed`), not Python’s salted `hash()`.
-
-## Dataset columns
-
-Identity / geometry: `instance_id`, `map_id`, `environment_type`, `map_seed`, `pair_seed`, `requested_width`, `requested_height`, `start_row`, `start_col`, `goal_row`, `goal_col`.
-
-Features (pre-search only): `grid_width`, `grid_height`, `obstacle_density`, `manhattan_distance`, `start_local_density`, `goal_local_density`, `obstacle_clustering`.
-
-Search outcomes: `astar_found`, `astar_cost`, `astar_expansions`, `astar_runtime`, `greedy_found`, `greedy_cost`, `greedy_expansions`, `greedy_runtime`.
-
-Labels / extras: `greedy_optimal` (1 iff `greedy_cost == astar_cost`), `greedy_expansion_savings` (`astar_expansions - greedy_expansions`, may be negative), `bfs_verified`, `bfs_cost`.
-
-Feature definitions (denominators / edge handling) are documented in `ml_optimal_search/features.py` and copied into the manifest.
-
-## Search conventions (unchanged)
-
-| Topic | Choice |
-| --- | --- |
-| Coordinates | `(row, col)` |
-| Neighbors | N, E, S, W |
-| Heuristic | Manhattan |
-| Expansions | Non-stale dequeue and neighbor exam; **goal not counted** |
-| Optimal cost label reference | A\* (BFS used on a configurable verification subset) |
-
-
-## Model training CLI (Phase 4)
-
-Train Decision Tree and Random Forest with **grouped splits by `map_id`** (no map appears in more than one of train/validation/test). Hyperparameters and probability thresholds are selected using **validation data only**. The held-out test partition is recorded but not used for selection in Phase 4.
-
-```bash
 python -m ml_optimal_search train --help
-
-# After generating artifacts/dataset (Phase 3):
-python -m ml_optimal_search train --dataset artifacts/dataset/dataset.csv --output-dir artifacts/models --split-seed 0 --train-seed 0
-
-# Inspect saved metadata (load model files only from trusted sources)
-python -m ml_optimal_search inspect-model artifacts/models/random_forest
+python -m ml_optimal_search evaluate --help
+python -m ml_optimal_search analyze --help
 ```
-
-Outputs under `--output-dir`:
-
-| Artifact | Purpose |
-| --- | --- |
-| `split_manifest.json` | Map IDs and counts per partition |
-| `decision_tree/` / `random_forest/` | `model.joblib` + `model_metadata.json` |
-| `training_report.json` | Validation metrics, baselines, thresholds, recommendation |
-
-Input features are exactly the seven Phase 3 pre-search features. `environment_type` is used for reporting only.
-
-Validation probability thresholds evaluated: 0.50, 0.70, 0.90, 0.95. A conservative recommendation prefers offline selected path-optimality ≥ 95% on validation, then maximizes mean expansion savings vs always-A*. This is an experimental operating criterion, **not** a formal optimality guarantee.
-
-Classification baselines (always-positive / always-negative) are reported because overall positive rate is ~70%.
-
-## Known limitations
-
-- Random maps may be disconnected; the dataset pipeline only accepts BFS-solvable pairs.
-- Maze even-size requests shrink to the largest odd ≤ request (32→31, 64→63); both requested and actual sizes are stored.
-- Room placement may yield fewer than the requested room count on crowded grids.
-- Perfect mazes have unique paths, so GBFS is always optimal there; overall accuracy can look strong while random maps remain harder—always read per-environment metrics.
-- Probability thresholds do not guarantee optimality.
-- Phase 4 does not evaluate the held-out test set for model selection and does not deploy an online adaptive selector yet.
-- Serialized `model.joblib` files must be loaded only from trusted sources.
 
 ## License
 
