@@ -4,13 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ml-optimal-search"
-version = "0.2.0"
+version = "0.3.0"
 description = "Adaptive heuristic search research: predicting when GBFS finds shortest paths on grids"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "Royal Adegunloye" }]
+dependencies = [
+  "scikit-learn>=1.3",
+  "joblib>=1.3",
+]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0"]

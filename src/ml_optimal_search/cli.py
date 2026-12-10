@@ -16,6 +16,8 @@ from ml_optimal_search.maps.render import LEGEND, render_grid
 from ml_optimal_search.maps.rooms import generate_rooms
 from ml_optimal_search.maps.sampling import PairSamplingError, sample_start_goal
 from ml_optimal_search.maps.types import GeneratedMap, derive_seed
+from ml_optimal_search.ml.serialize import load_model_metadata
+from ml_optimal_search.ml.train import TrainConfig, run_training
 
 MAP_TYPES = ("random", "maze", "rooms")
 
@@ -25,7 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m ml_optimal_search",
         description=(
             "Adaptive heuristic search research utilities. "
-            "Phases 1-3: search primitives, map generation, labeled dataset creation."
+            "Phases 1-4: search, maps, labeled datasets, and model training."
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -158,6 +160,53 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="Number of accepted instances to cross-check A* cost with BFS",
+    )
+
+    train = sub.add_parser(
+        "train",
+        help="Train Decision Tree / Random Forest with grouped map_id splits (validation-only selection)",
+    )
+    train.add_argument(
+        "--dataset",
+        type=Path,
+        default=Path("artifacts/dataset/dataset.csv"),
+        help="Path to Phase 3 dataset.csv",
+    )
+    train.add_argument(
+        "--manifest",
+        type=Path,
+        default=None,
+        help="Optional dataset manifest.json (default: sibling of --dataset)",
+    )
+    train.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("artifacts/models"),
+        help="Directory for split manifest, models, and training_report.json",
+    )
+    train.add_argument("--split-seed", type=int, default=0, help="Seed for grouped map split")
+    train.add_argument("--train-seed", type=int, default=0, help="random_state for sklearn models")
+    train.add_argument(
+        "--optimality-target",
+        type=float,
+        default=0.95,
+        help="Validation offline selected-optimality target for recommendation (default: 0.95)",
+    )
+    train.add_argument(
+        "--experiment-id",
+        type=str,
+        default="phase4-train",
+        help="Experiment id stored in training artifacts",
+    )
+
+    inspect_cmd = sub.add_parser(
+        "inspect-model",
+        help="Print metadata for a saved model directory (trusted sources only)",
+    )
+    inspect_cmd.add_argument(
+        "model_dir",
+        type=Path,
+        help="Directory containing model_metadata.json and model.joblib",
     )
     return parser
 
@@ -309,6 +358,46 @@ def run_dataset(args: argparse.Namespace, *, file=sys.stdout) -> int:
     return 0
 
 
+def run_train(args: argparse.Namespace, *, file=sys.stdout) -> int:
+    try:
+        config = TrainConfig(
+            dataset_csv=args.dataset,
+            output_dir=args.output_dir,
+            split_seed=args.split_seed,
+            train_seed=args.train_seed,
+            manifest_path=args.manifest,
+            optimality_target=args.optimality_target,
+            experiment_id=args.experiment_id,
+        )
+        report = run_training(config)
+    except Exception as exc:  # noqa: BLE001 - surface as CLI error
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+    summary = {
+        "experiment_id": report["experiment_id"],
+        "output_dir": Path(args.output_dir).as_posix(),
+        "split_instance_counts": report["split"]["instance_counts"],
+        "split_map_counts": report["split"]["map_counts"],
+        "decision_tree_hyperparameters": report["decision_tree"]["hyperparameters"],
+        "random_forest_hyperparameters": report["random_forest"]["hyperparameters"],
+        "recommendation": report["recommendation"],
+        "training_report": (Path(args.output_dir) / "training_report.json").as_posix(),
+    }
+    print(json.dumps(summary, indent=2, sort_keys=True), file=file)
+    return 0
+
+
+def run_inspect_model(args: argparse.Namespace, *, file=sys.stdout) -> int:
+    try:
+        meta = load_model_metadata(args.model_dir)
+    except Exception as exc:  # noqa: BLE001
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(meta, indent=2, sort_keys=True), file=file)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
@@ -320,6 +409,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
     if args.command == "dataset":
         return run_dataset(args)
+    if args.command == "train":
+        return run_train(args)
+    if args.command == "inspect-model":
+        return run_inspect_model(args)
     parser.error(f"unknown command: {args.command}")
     return 2
 

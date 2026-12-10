@@ -14,13 +14,15 @@ A grader should be able to clone this repository, create a clean virtual environ
 
 **Phase 3:** pre-search feature extraction; reproducible benchmark runs; labeled CSV dataset; experiment manifests.
 
-**Not yet implemented:** ML training, train/test splits by map ID, selector evaluation, or result plots (Phases 4–6).
+**Phase 4:** grouped `map_id` splits; Decision Tree / Random Forest; validation thresholds; model serialization.
+
+**Not yet implemented:** deployable adaptive selector evaluation, generalization experiments, or paper figures (Phases 5–6).
 
 ## Requirements
 
 - Python **3.10+**
-- Development dependency: `pytest` (via `.[dev]`)
-- No other runtime dependencies
+- Runtime: `scikit-learn`, `joblib` (declared in `pyproject.toml`)
+- Development: `pytest` via `.[dev]`
 
 ## Fresh clone setup
 
@@ -43,7 +45,7 @@ python -m pip install -e ".[dev]"
 python -m pytest -q
 ```
 
-Expected: all Phase 1–3 tests pass. Automated tests use a **tiny** dataset only (not the full 3,000 instances).
+Expected: all Phase 1–4 tests pass. Automated tests use tiny fixtures only (not full training on 3,000 instances).
 
 ## Map generation CLI (Phase 2)
 
@@ -129,13 +131,44 @@ Feature definitions (denominators / edge handling) are documented in `ml_optimal
 | Expansions | Non-stale dequeue and neighbor exam; **goal not counted** |
 | Optimal cost label reference | A\* (BFS used on a configurable verification subset) |
 
+
+## Model training CLI (Phase 4)
+
+Train Decision Tree and Random Forest with **grouped splits by `map_id`** (no map appears in more than one of train/validation/test). Hyperparameters and probability thresholds are selected using **validation data only**. The held-out test partition is recorded but not used for selection in Phase 4.
+
+```bash
+python -m ml_optimal_search train --help
+
+# After generating artifacts/dataset (Phase 3):
+python -m ml_optimal_search train --dataset artifacts/dataset/dataset.csv --output-dir artifacts/models --split-seed 0 --train-seed 0
+
+# Inspect saved metadata (load model files only from trusted sources)
+python -m ml_optimal_search inspect-model artifacts/models/random_forest
+```
+
+Outputs under `--output-dir`:
+
+| Artifact | Purpose |
+| --- | --- |
+| `split_manifest.json` | Map IDs and counts per partition |
+| `decision_tree/` / `random_forest/` | `model.joblib` + `model_metadata.json` |
+| `training_report.json` | Validation metrics, baselines, thresholds, recommendation |
+
+Input features are exactly the seven Phase 3 pre-search features. `environment_type` is used for reporting only.
+
+Validation probability thresholds evaluated: 0.50, 0.70, 0.90, 0.95. A conservative recommendation prefers offline selected path-optimality ≥ 95% on validation, then maximizes mean expansion savings vs always-A*. This is an experimental operating criterion, **not** a formal optimality guarantee.
+
+Classification baselines (always-positive / always-negative) are reported because overall positive rate is ~70%.
+
 ## Known limitations
 
 - Random maps may be disconnected; the dataset pipeline only accepts BFS-solvable pairs.
 - Maze even-size requests shrink to the largest odd ≤ request (32→31, 64→63); both requested and actual sizes are stored.
 - Room placement may yield fewer than the requested room count on crowded grids.
-- Full dataset generation can take several minutes on 64×64 maps.
-- No ML models yet.
+- Perfect mazes have unique paths, so GBFS is always optimal there; overall accuracy can look strong while random maps remain harder—always read per-environment metrics.
+- Probability thresholds do not guarantee optimality.
+- Phase 4 does not evaluate the held-out test set for model selection and does not deploy an online adaptive selector yet.
+- Serialized `model.joblib` files must be loaded only from trusted sources.
 
 ## License
 
