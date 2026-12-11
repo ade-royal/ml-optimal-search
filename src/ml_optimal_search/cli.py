@@ -16,6 +16,8 @@ from ml_optimal_search.maps.render import LEGEND, render_grid
 from ml_optimal_search.maps.rooms import generate_rooms
 from ml_optimal_search.maps.sampling import PairSamplingError, sample_start_goal
 from ml_optimal_search.maps.types import GeneratedMap, derive_seed
+from ml_optimal_search.analysis.diagnostic import run_diagnostic
+from ml_optimal_search.analysis.io_utils import load_eval_artifacts
 from ml_optimal_search.analysis.run import AnalysisConfig, run_analysis
 from ml_optimal_search.eval.evaluate import EvalConfig, EvaluationError, run_evaluation
 from ml_optimal_search.ml.serialize import load_model_metadata
@@ -29,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m ml_optimal_search",
         description=(
             "Adaptive heuristic search research utilities. "
-            "Phases 1-6: search, maps, datasets, training, adaptive evaluation, and analysis."
+            "Phases 1-6 plus post-hoc diagnostics: search, maps, datasets, training, evaluation, analysis."
         ),
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -300,6 +302,29 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path("artifacts/models/training_report.json"),
         help="Optional training report for Table 2 validation metrics",
     )
+
+    diag = sub.add_parser(
+        "diagnose",
+        help="Post-hoc diagnostic: oracle headroom vs RF opportunity capture (no retrain)",
+    )
+    diag.add_argument(
+        "--eval-dir",
+        type=Path,
+        default=Path("artifacts/eval"),
+        help="Phase 5 evaluation artifacts (read-only)",
+    )
+    diag.add_argument(
+        "--dataset",
+        type=Path,
+        default=Path("artifacts/dataset/dataset.csv"),
+        help="Dataset CSV for random size/density breakdown",
+    )
+    diag.add_argument(
+        "--output-dir",
+        type=Path,
+        default=Path("artifacts/analysis/diagnostic"),
+        help="Diagnostic outputs (separate from frozen Phase 5 artifacts)",
+    )
     return parser
 
 
@@ -546,6 +571,22 @@ def run_analyze(args: argparse.Namespace, *, file=sys.stdout) -> int:
 
 
 
+def run_diagnose(args: argparse.Namespace, *, file=sys.stdout) -> int:
+    try:
+        artifacts = load_eval_artifacts(args.eval_dir)
+        result = run_diagnostic(
+            artifacts,
+            dataset_csv=args.dataset,
+            output_dir=args.output_dir,
+        )
+    except (FileNotFoundError, KeyError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2, sort_keys=True), file=file)
+    return 0
+
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
@@ -565,6 +606,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_evaluate(args)
     if args.command == "analyze":
         return run_analyze(args)
+    if args.command == "diagnose":
+        return run_diagnose(args)
     parser.error(f"unknown command: {args.command}")
     return 2
 

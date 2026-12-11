@@ -169,7 +169,18 @@ python -m ml_optimal_search dataset --help
 python -m ml_optimal_search train --help
 python -m ml_optimal_search evaluate --help
 python -m ml_optimal_search analyze --help
+python -m ml_optimal_search diagnose --help
 ```
+
+### Post-hoc diagnostic (oracle headroom)
+
+Read-only analysis of frozen Phase 5 held-out outcomes. Does **not** retrain or retune.
+
+```bash
+python -m ml_optimal_search diagnose --eval-dir artifacts/eval --dataset artifacts/dataset/dataset.csv --output-dir artifacts/analysis/diagnostic
+```
+
+Writes a Markdown report plus CSV/JSON summaries under `artifacts/analysis/diagnostic/` without modifying `artifacts/eval/`.
 
 ## License
 
